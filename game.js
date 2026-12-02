@@ -1291,17 +1291,116 @@ function buildCanopyBridge() {
     return g;
   }
 
-  // Main span: 20 m glass floor at the centre
-  deck(L, 20 * M2U, BRIDGE.cx, BRIDGE.cz, BRIDGE.yaw, y, y);
-
-  // Link decks from each end out to the canopy-level edge (gentle ramp up to the Level 5 garden)
-  const segs = bridgeSegments();
-  const canopyTop = TERR.length ? TERR[TERR.length - 1].top : 10.2;
-  for (const [ex, ez, fx, fz] of segs.slice(1)) {
-    const len = Math.hypot(fx - ex, fz - ez) + 0.5;
-    const yaw = Math.atan2(fx - ex, fz - ez);
-    deck(len, 0, (ex + fx) / 2 + Math.sin(yaw) * 0.25, (ez + fz) / 2 + Math.cos(yaw) * 0.25, yaw, y, canopyTop + 0.02);
+  // Helper to place a straight structural bar/panel between two 2D world points at height cy
+  function spanSeg(x0, z0, x1, z1, width, height, cy, mat, cast = true, extStart = 0, extEnd = 0) {
+    const dx = x1 - x0, dz = z1 - z0, baseLen = Math.hypot(dx, dz);
+    if (baseLen < 1e-4) return;
+    const ux = dx / baseLen, uz = dz / baseLen;
+    const sx = x0 - ux * extStart, sz = z0 - uz * extStart;
+    const ex = x1 + ux * extEnd, ez = z1 + uz * extEnd;
+    const len = baseLen + extStart + extEnd;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(width, height, len), mat);
+    m.position.set((sx + ex) / 2, cy, (sz + ez) / 2);
+    m.rotation.y = Math.atan2(dx, dz);
+    m.castShadow = cast; m.receiveShadow = true;
+    scene.add(m);
   }
+
+  // Build a clean mitered corner landing where the main span meets a radial link deck
+  function buildCornerLanding(ex, ez, u1x, u1z, u2x, u2z, sCut) {
+    const dot = THREE.MathUtils.clamp(u1x * u2x + u1z * u2z, -0.999, 0.999);
+    const beta = Math.acos(dot) / 2;
+    const sinB = Math.sin(beta);
+    // Unit bisector pointing toward the inner corner
+    let bx = u1x + u2x, bz = u1z + u2z;
+    const bl = Math.hypot(bx, bz) || 1;
+    bx /= bl; bz /= bl;
+    // Outward-facing unit normals for each deck (pointing toward the inner side vs outer side)
+    const mkNormal = (ux, uz) => {
+      let nx = -uz, nz = ux;
+      if (nx * bx + nz * bz < 0) { nx = -nx; nz = -nz; }
+      return [nx, nz];
+    };
+    const [n1x, n1z] = mkNormal(u1x, u1z);
+    const [n2x, n2z] = mkNormal(u2x, u2z);
+
+    const ptCut = (ux, uz, nx, nz, h, sgn) => [ex + ux * sCut + nx * h * sgn, ez + uz * sCut + nz * h * sgn];
+    const ptMiter = (h, sgn) => [ex + bx * (h / sinB) * sgn, ez + bz * (h / sinB) * sgn];
+
+    // Flush mitered deck slab (6-vertex polygon filling the entire bend with zero gap or overlap)
+    const hw = w / 2;
+    const poly = [
+      ptCut(u1x, u1z, n1x, n1z, hw, +1),
+      ptMiter(hw, +1),
+      ptCut(u2x, u2z, n2x, n2z, hw, +1),
+      ptCut(u2x, u2z, n2x, n2z, hw, -1),
+      ptMiter(hw, -1),
+      ptCut(u1x, u1z, n1x, n1z, hw, -1),
+    ];
+    const shape = new THREE.Shape();
+    shape.moveTo(poly[0][0], poly[0][1]);
+    for (let i = 1; i < poly.length; i++) shape.lineTo(poly[i][0], poly[i][1]);
+    shape.closePath();
+    const slabGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.05, bevelEnabled: false });
+    const slab = new THREE.Mesh(slabGeo, deckSteel);
+    slab.rotation.x = Math.PI / 2;
+    slab.position.y = y + 0.025;
+    slab.castShadow = true; slab.receiveShadow = true;
+    scene.add(slab);
+
+    // Mitered edge girders, glass balustrades, handrails, and crisp corner posts on both inner (+1) and outer (-1) sides
+    const hGirder = w / 2 + 0.04;
+    const hRail = w / 2 - 0.02;
+    for (const sgn of [-1, 1]) {
+      const g1 = ptCut(u1x, u1z, n1x, n1z, hGirder, sgn);
+      const gm = ptMiter(hGirder, sgn);
+      const g2 = ptCut(u2x, u2z, n2x, n2z, hGirder, sgn);
+      spanSeg(g1[0], g1[1], gm[0], gm[1], 0.09, 0.2, y - 0.07, deckSteel, true, 0, 0.045);
+      spanSeg(gm[0], gm[1], g2[0], g2[1], 0.09, 0.2, y - 0.07, deckSteel, true, 0.045, 0);
+
+      const r1 = ptCut(u1x, u1z, n1x, n1z, hRail, sgn);
+      const rm = ptMiter(hRail, sgn);
+      const r2 = ptCut(u2x, u2z, n2x, n2z, hRail, sgn);
+      spanSeg(r1[0], r1[1], rm[0], rm[1], 0.012, 0.46, y + 0.27, balGlassMat, false, 0, 0);
+      spanSeg(rm[0], rm[1], r2[0], r2[1], 0.012, 0.46, y + 0.27, balGlassMat, false, 0, 0);
+      spanSeg(r1[0], r1[1], rm[0], rm[1], 0.06, 0.035, y + 0.52, steelLight, true, 0, 0.03);
+      spanSeg(rm[0], rm[1], r2[0], r2[1], 0.06, 0.035, y + 0.52, steelLight, true, 0.03, 0);
+
+      // Single clean corner post right at the miter vertex
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.04), steelLight);
+      post.position.set(rm[0], y + 0.27, rm[1]);
+      post.rotation.y = Math.atan2(bx, bz);
+      post.castShadow = true; post.receiveShadow = true;
+      scene.add(post);
+    }
+  }
+
+  // Compute exact setback so neither straight deck's girders/railings collide at the bend
+  const segs = bridgeSegments();
+  const [ex0, ez0, fx0, fz0] = segs[1];
+  const dLink0 = Math.hypot(fx0 - ex0, fz0 - ez0);
+  const dotCorner = THREE.MathUtils.clamp(BRIDGE.tx * ((fx0 - ex0) / dLink0) + BRIDGE.tz * ((fz0 - ez0) / dLink0), -0.999, 0.999);
+  const sCut = (w / 2 + 0.14) / Math.tan(Math.acos(dotCorner) / 2);
+
+  // Main span: 20 m glass floor at the centre (trimmed cleanly at both corners)
+  deck(L - 2 * sCut, 20 * M2U, BRIDGE.cx, BRIDGE.cz, BRIDGE.yaw, y, y);
+
+  // Link decks from each mitered corner landing out to the canopy-level edge (gentle ramp up to the Level 5 garden)
+  const canopyTop = TERR.length ? TERR[TERR.length - 1].top : 10.2;
+  segs.slice(1).forEach(([ex, ez, fx, fz], idx) => {
+    const dist = Math.hypot(fx - ex, fz - ez);
+    const u2x = (fx - ex) / dist, u2z = (fz - ez) / dist;
+    const sgnMain = idx === 0 ? 1 : -1; // A -> +t, B -> -t
+    const u1x = BRIDGE.tx * sgnMain, u1z = BRIDGE.tz * sgnMain;
+
+    buildCornerLanding(ex, ez, u1x, u1z, u2x, u2z, sCut);
+
+    const sx = ex + u2x * sCut, sz = ez + u2z * sCut;
+    const tx = fx + u2x * 0.5, tz = fz + u2z * 0.5;
+    const len = Math.hypot(tx - sx, tz - sz);
+    const yaw = Math.atan2(u2x, u2z);
+    deck(len, 0, (sx + tx) / 2, (sz + tz) / 2, yaw, y, canopyTop + 0.02);
+  });
 
   // Stainless tension rods hanging the deck from the gridshell, with spherical (ball) joints at each end
   const ray = new THREE.Raycaster();
